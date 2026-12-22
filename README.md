@@ -1,0 +1,99 @@
+# CopyQ alt-text plugin
+
+A set of [CopyQ](https://hluk.github.io/CopyQ/) commands that notice images
+copied to the clipboard, ask an OpenAI-compatible vision endpoint for alt-text,
+and put the image back on the clipboard together with its alt-text.
+
+After an image is copied, the clipboard (and the CopyQ history item) offers:
+
+| Format | Contents |
+| --- | --- |
+| `image/png` etc. | the original image (unchanged) |
+| `text/plain` | the alt-text, so pasting into a text field gives the description |
+| `application/x-alt-text` | the alt-text (UTF-8), for apps that want it explicitly |
+| `application/x-image-alttext+json` | the image and its alt-text in one document (below) |
+
+```json
+{
+  "version": 1,
+  "alt": "A bar chart of monthly sales, peaking in July.",
+  "mime": "image/png",
+  "image": "<base64 of the image bytes>",
+  "model": "gpt-4o-mini",
+  "created": "2026-12-22T21:40:00.000Z"
+}
+```
+
+Works on Windows, macOS and Linux (tested with CopyQ 7.1 on Linux/X11).
+
+## Install
+
+1. Build the commands file (needs Node.js; writes `dist/copyq-alt-text.ini`):
+   `node build.js`
+2. In CopyQ open **File > Commands/Global Shortcuts…** (F6), click
+   **Load Commands…**, choose `dist/copyq-alt-text.ini`, then **OK**.
+3. Restart CopyQ. This is only strictly needed if its Images plugin is
+   disabled: the library then adds image formats to what CopyQ watches, and
+   that list is read at startup.
+4. Right-click an item in CopyQ and choose **Alt-text: Settings** (or run
+   `copyq altTextSettings`) to set the endpoint, model and token.
+
+This adds four commands:
+
+- **Alt-text: library**: a *Script* command holding the code. Other commands call it.
+- **Alt-text: generate for copied images**: an *Automatic* command that runs for every new clipboard item.
+- **Alt-text: generate for selected item**: a menu command that (re)generates alt-text for the selected history items, then copies the result.
+- **Alt-text: Settings**: the settings dialog (also `copyq altTextSettings` from a terminal).
+
+To update, remove the four commands and load the new file.
+
+## Settings
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Generate automatically | on | Turns the automatic command on or off. The menu command still works. |
+| Endpoint URL | `https://api.openai.com/v1` | A base URL (`…/v1`) or the full `…/chat/completions` URL. For Ollama use `http://localhost:11434/v1`; LM Studio, vLLM, llama.cpp and OpenRouter work the same way. |
+| Model | `gpt-4o-mini` | Must be a vision-capable model. |
+| API token | empty | Sent as `Authorization: Bearer …` only when set. |
+| Max tokens | 300 | |
+| Timeout | 60 s | |
+| Show popups | on | Shows the generated alt-text and any errors. |
+| Prompt | a short alt-text prompt | Sent with the image. |
+
+Settings live in the `[altText]` section of CopyQ's `copyq-scripts.ini`. The
+**token is stored there in plain text**, and the dialog shows it unmasked,
+because CopyQ dialogs have no password field.
+
+## Behaviour notes
+
+- Images are sent as `image/png`, falling back to `image/jpeg`, `image/webp` or `image/gif`.
+- If the copied data already includes text (for example spreadsheet cells, which come as both text and an image), it is left alone so the text isn't replaced. Use the menu command to add alt-text to such items.
+- While the endpoint is working (usually a few seconds), the original image stays on the clipboard. The history item is saved once the alt-text arrives.
+- If you copy something else before the alt-text arrives, your new clipboard is not overwritten. The alt-text is still added to the image's history item.
+- On an error (bad token, unreachable endpoint, timeout), the image is saved as usual without alt-text, and the error is shown in a popup and in CopyQ's log.
+- HTTP requests use CopyQ's `NetworkRequest` when it exists (newer CopyQ). Otherwise they use `curl`, which ships with Windows 10+, macOS and Linux. With curl, the token is passed on stdin, never on the command line.
+- CopyQ can run the automatic command twice for a single copy. A lock in the temp directory makes sure the endpoint is called only once.
+
+## Development
+
+```
+src/lib.js              all logic (becomes the Script command)
+build.js                writes dist/copyq-alt-text.ini
+tests/unit.js           unit tests with a mocked CopyQ API: node tests/unit.js
+tests/e2e.py            end-to-end test against a real CopyQ server (Linux/X11)
+tests/fake_openai.py    fake /chat/completions server used by e2e.py
+```
+
+`tests/e2e.py` needs a **throwaway** CopyQ server, because it replaces the
+server's commands, along with `xclip`, ImageMagick and curl:
+
+```sh
+Xvfb :77 &
+export DISPLAY=:77 COPYQ_SETTINGS_PATH=/tmp/copyq-test/config
+copyq &                      # throwaway server
+COPYQ=copyq python3 tests/e2e.py
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
