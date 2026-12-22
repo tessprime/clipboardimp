@@ -10,6 +10,7 @@ WARNING: replaces the server's commands and alt-text settings.
 """
 import base64
 import json
+import random
 import os
 import subprocess
 import sys
@@ -55,7 +56,12 @@ def pixels(png_bytes):
     return subprocess.run(["convert", "png:-", "rgba:-"], input=png_bytes, capture_output=True, check=True).stdout
 
 
+# Vary sizes per run: CopyQ ignores a copy identical to the current clipboard.
+SIZE_OFFSET = random.randint(0, 60) * 2
+
+
 def make_png(name, color, size):
+    size += SIZE_OFFSET
     path = os.path.join(tmp, name)
     subprocess.run(["convert", "-size", "%dx%d" % (size, size), "xc:" + color, path], check=True)
     return path
@@ -95,12 +101,16 @@ def top_item():
         print(JSON.stringify({count: count(), item: o}));"""))
 
 
+def icon():
+    return json.loads(cq("print(JSON.stringify([str(iconColor()), str(iconTag())]))"))
+
+
 def b64s(item, mime):
     return base64.b64decode(item[mime]).decode() if mime in item else None
 
 
 server = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "fake_openai.py"),
-                           str(PORT), reqlog, TOKEN])
+                           str(PORT), reqlog, TOKEN], env=dict(os.environ, FAKE_DELAY="1.5"))
 try:
     time.sleep(0.5)
     subprocess.run(["node", os.path.join(ROOT, "install.js"), "--copyq", COPYQ, "--no-configure"], check=True)
@@ -109,12 +119,16 @@ try:
     time.sleep(2)  # commands reload
 
     # 1. automatic alt-text for a copied image
+    cq("iconColor('#00aa00'); iconTag('u');")  # the user's own icon look
     png = make_png("a.png", "red", 41)
     src = open(png, "rb").read()
     n_before = len(requests())
     copy_image(png)
+    busy = wait_for(lambda: icon() == ["#ff8c00", "\u2026"], 5)
+    check("icon shows busy look while waiting", busy, icon())
     ok = wait_for(lambda: BUNDLE in clip_targets())
     check("clipboard advertises custom JSON type", ok, clip_targets())
+    check("icon restored to user look after success", wait_for(lambda: icon() == ["#00aa00", "u"], 3), icon())
     targets = clip_targets()
     check("clipboard still advertises image/png", "image/png" in targets, targets)
     check("clipboard advertises text/plain", "text/plain" in targets, targets)
@@ -155,6 +169,9 @@ try:
     copy_image(png2)
     wait_for(lambda: len(requests()) > n_before)
     time.sleep(1.5)
+    err_look = wait_for(lambda: icon() == ["#d00000", "!"], 3)
+    check("icon shows error look after failure", err_look, icon())
+    check("icon restored ~5 s after failure", wait_for(lambda: icon() == ["#00aa00", "u"], 8), icon())
     reqs = requests()[n_before:]
     check("request made without token", len(reqs) == 1 and reqs[0]["auth"] is None, reqs and reqs[0]["auth"])
     blue = pixels(open(png2, "rb").read())
@@ -198,6 +215,10 @@ try:
         "http://localhost:11434/v1/chat/completions"], out)
 finally:
     server.terminate()
+    try:
+        cq("iconColor(''); iconTag('');")
+    except Exception:
+        pass
 
 print("\n%d failure(s)" % len(failures))
 sys.exit(1 if failures else 0)

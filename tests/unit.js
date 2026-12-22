@@ -9,12 +9,16 @@ const assert = require('assert');
 
 const LIB = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib.js'), 'utf8');
 
+// CopyQ returns colours as lowercase #rrggbb.
+function normColor(c) { return String(c).toLowerCase(); }
+
 // Minimal ByteArray stand-in: a Buffer.
 function makeEnv(opts) {
   opts = opts || {};
   const store = Object.assign({}, opts.settings || {});
   const env = {
-    calls: { popup: [], copy: [], setData: {}, execute: [], requests: [], change: [], log: [] },
+    calls: { popup: [], copy: [], setData: {}, execute: [], requests: [], change: [], log: [], action: [] },
+    icon: Object.assign({ color: '', tag: '', tagColor: '#000000' }, opts.icon || {}),
     clipboardData: opts.clipboard || {},
     itemData: opts.item || {},
     items: opts.items || [],
@@ -62,9 +66,14 @@ function makeEnv(opts) {
       this.mkdir = (n) => { if (env.locked) return false; env.locked = true; return true; };
       this.rmdir = () => { env.locked = false; return true; };
     },
+    iconColor: (v) => { if (v === undefined) return env.icon.color; env.icon.color = v ? normColor(v) : ''; },
+    iconTag: (v) => { if (v === undefined) return env.icon.tag; env.icon.tag = v; },
+    iconTagColor: (v) => { if (v === undefined) return env.icon.tagColor; env.icon.tagColor = v ? normColor(v) : '#000000'; },
+    action: (cmd, sep) => env.calls.action.push(cmd),
     Date: Date, JSON: JSON, Object: Object, Array: Array, String: String, Number: Number,
     parseInt: parseInt, isNaN: isNaN, Error: Error, Buffer: Buffer,
   };
+  if (opts.noIconApi) { delete g.iconColor; delete g.iconTag; delete g.iconTagColor; }
   if (opts.network) {
     g.NetworkRequest = function () {
       this.headers = {};
@@ -256,6 +265,31 @@ test('onClipboard: duplicate run reuses previous result instead of a second requ
   env.g.altText.onClipboard();
   assert.strictEqual(env.calls.requests.length, 1, 'no second request');
   assert.strictEqual(env.calls.setData['text/plain'], 'A chart.');
+  // The first run did not replace the clipboard (here: it still holds the
+  // plain image), so the waiting run does it.
+  assert.strictEqual(env.calls.copy.length, 2);
+  assert.strictEqual(env.calls.copy[1]['text/plain'], 'A chart.');
+
+  // If the first run did replace it (clipboard now has our formats), don't copy again.
+  // Simulate: our fingerprint is taken, then while we wait the first run
+  // replaces the clipboard.
+  env.clipboardData = { 'image/png': Buffer.from('reencoded') };
+  first = true;
+  env.g.Dir = function () {
+    this.tempPath = () => '/tmp';
+    this.mkdir = () => {
+      if (first) {
+        first = false;
+        env.clipboardData = { 'image/png': Buffer.from('reencoded'), 'application/x-image-alttext+json': '{}' };
+        return false;
+      }
+      return true;
+    };
+    this.rmdir = () => true;
+  };
+  env.g.altText.onClipboard();
+  assert.strictEqual(env.calls.requests.length, 1, 'still no second request');
+  assert.strictEqual(env.calls.copy.length, 2, 'no extra copy');
 });
 
 test('onClipboard: stale lock is broken', () => {
@@ -264,6 +298,39 @@ test('onClipboard: stale lock is broken', () => {
   env.store['altText/state/lockTime'] = Date.now() - 10 * 60 * 1000;
   env.g.altText.onClipboard();
   assert.strictEqual(env.calls.requests.length, 1);
+});
+
+
+test('same content again: reuses result, no new request; new settings -> new request', () => {
+  const env = autoEnv();
+  env.g.altText.onClipboard();
+  env.calls.setData = {};
+  env.g.altText.onClipboard();                    // e.g. CopyQ fired again
+  assert.strictEqual(env.calls.requests.length, 1);
+  assert.strictEqual(env.calls.setData['text/plain'], 'A chart.');
+  env.store['altText/prompt'] = 'Different prompt';
+  env.g.altText.onClipboard();
+  assert.strictEqual(env.calls.requests.length, 2, 'prompt change -> new request');
+  env.store['altText/model'] = 'other-model';
+  env.g.altText.onClipboard();
+  assert.strictEqual(env.calls.requests.length, 3, 'model change -> new request');
+});
+
+test('failure: same content not retried for 30 s, then retried', () => {
+  let n = 0;
+  const env = autoEnv({ network: () => { n++; return { status: 503, data: Buffer.from('busy') }; } });
+  env.g.altText.onClipboard();
+  env.g.altText.onClipboard();
+  env.g.altText.onClipboard();
+  assert.strictEqual(n, 1, 'no retry storm');
+  assert.strictEqual(env.calls.action.length, 1, 'error look scheduled once');
+  env.store['altText/state/lastTime'] = Date.now() - 31000;
+  env.g.altText.onClipboard();
+  assert.strictEqual(n, 2, 'retried after the window');
+  // A different image is tried right away.
+  env.clipboardData = { 'image/png': Buffer.from('new image') };
+  env.g.altText.onClipboard();
+  assert.strictEqual(n, 3);
 });
 
 // ---------- curl fallback ----------
@@ -323,6 +390,76 @@ test('generateForSelection updates selected image items in place and copies', ()
   assert.ok(env.items[0]['application/x-image-alttext+json']);
   assert.strictEqual(env.items.length, 2);
   assert.strictEqual(env.calls.copy[0]['text/plain'], 'A chart.');
+});
+
+
+// ---------- icon status ----------
+
+test('icon: busy look during request, user look restored after', () => {
+  let during = null;
+  const env = autoEnv({
+    icon: { color: '#00ff00', tag: 'X', tagColor: '#123456' },
+    network: () => { during = Object.assign({}, env.icon); return okReply('Done.'); },
+  });
+  env.g.altText.onClipboard();
+  assert.deepStrictEqual(during, { color: '#ff8c00', tag: '\u2026', tagColor: '#000000' });
+  assert.deepStrictEqual(env.icon, { color: '#00ff00', tag: 'X', tagColor: '#123456' });
+  assert.strictEqual(env.calls.action.length, 0);
+});
+
+test('icon: error look, delayed restore scheduled; restore only undoes the error look', () => {
+  const env = autoEnv({ network: () => ({ status: 500, data: Buffer.from('boom') }) });
+  env.g.altText.onClipboard();
+  assert.strictEqual(env.icon.color, '#d00000');
+  assert.strictEqual(env.icon.tag, '!');
+  assert.strictEqual(env.calls.action.length, 1);
+  assert.ok(/sleep\(5000\).*altText\.restoreIconAfterError\(\)/.test(env.calls.action[0]), env.calls.action[0]);
+  env.g.altText.restoreIconAfterError();
+  assert.deepStrictEqual([env.icon.color, env.icon.tag], ['', '']);
+
+  // A new request started before the delayed restore: leave its busy look.
+  env.g.iconColor('#ff8c00'); env.g.iconTag('\u2026');
+  env.g.altText.restoreIconAfterError();
+  assert.strictEqual(env.icon.tag, '\u2026');
+});
+
+test('icon: request starting during the error look restores the user look, not red', () => {
+  const env = autoEnv({ icon: { color: '#0000ff', tag: '', tagColor: '#000000' },
+    network: () => ({ status: 500, data: Buffer.from('boom') }) });
+  env.g.altText.onClipboard();                     // -> red, user look saved
+  assert.strictEqual(env.icon.color, '#d00000');
+  // Next request (same CopyQ state, a different image) succeeds before the
+  // delayed restore ran.
+  env.clipboardData = { 'image/png': Buffer.from('another image') };
+  env.g.NetworkRequest = function () { this.headers = {}; this.request = () => okReply('Fine.'); };
+  env.g.altText.onClipboard();
+  assert.strictEqual(env.icon.color, '#0000ff');
+  assert.strictEqual(env.icon.tag, '');
+});
+
+test('icon: skipped runs and duplicate runs do not touch the icon', () => {
+  const env = autoEnv({ item: { 'text/plain': Buffer.from('hi') }, icon: { color: '#abcdef', tag: 'u', tagColor: '#000000' } });
+  env.g.iconColor = (v) => { if (v !== undefined) throw new Error('icon changed'); return '#abcdef'; };
+  env.g.altText.onClipboard();
+});
+
+test('icon: works without the icon API', () => {
+  const env = autoEnv({ noIconApi: true });
+  env.g.altText.onClipboard();
+  assert.strictEqual(env.calls.setData['text/plain'], 'A chart.');
+});
+
+test('icon: menu command shows busy and error looks too', () => {
+  let during = null;
+  const env = autoEnv({
+    items: [{ 'image/png': PNG }], selected: [0],
+    network: () => { during = env.icon.tag; return { status: 401, data: Buffer.from('{}') }; },
+  });
+  env.g.altText.generateForSelection();
+  assert.strictEqual(during, '\u2026');
+  assert.strictEqual(env.icon.tag, '!');
+  assert.strictEqual(env.calls.action.length, 1);
+  assert.strictEqual(env.locked, false);
 });
 
 // ---------- settings dialog ----------

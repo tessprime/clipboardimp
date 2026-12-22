@@ -263,6 +263,80 @@ global.altText = (function () {
         if (cfg.notify) popup('Alt-text failed', msg, 8000);
     }
 
+    // ---------- tray/window icon status ----------
+    // While a request runs the icon is tinted orange with a "…" tag; after a
+    // failure it turns red with "!" for a few seconds. The user's own icon
+    // look is remembered in settings and restored afterwards.
+
+    var LOOK_BUSY = { color: '#ff8c00', tag: '\u2026', tagColor: '#000000' };
+    var LOOK_ERROR = { color: '#d00000', tag: '!', tagColor: '#ffffff' };
+    var ERROR_LOOK_MS = 5000;
+
+    function iconApi() {
+        return typeof iconColor === 'function' && typeof iconTag === 'function' &&
+            typeof iconTagColor === 'function';
+    }
+
+    function currentLook() {
+        return { color: str(iconColor()), tag: str(iconTag()), tagColor: str(iconTagColor()) };
+    }
+
+    function sameLook(a, b) {
+        return a.color.toLowerCase() === b.color.toLowerCase() && a.tag === b.tag;
+    }
+
+    function isOurLook(l) { return sameLook(l, LOOK_BUSY) || sameLook(l, LOOK_ERROR); }
+
+    function setLook(l) {
+        iconColor(l.color);
+        iconTag(l.tag);
+        iconTagColor(l.tagColor);
+    }
+
+    // The user's look: the current one unless it's ours (then the saved one).
+    function normalLook() {
+        var l = currentLook();
+        if (!isOurLook(l)) {
+            settings(SETTINGS_PREFIX + 'state/iconNormal', JSON.stringify(l));
+            return l;
+        }
+        try {
+            return JSON.parse(str(settings(SETTINGS_PREFIX + 'state/iconNormal')));
+        } catch (e) {
+            return { color: '', tag: '', tagColor: '' };
+        }
+    }
+
+    function iconSafe(fn) {
+        if (!iconApi()) return;
+        try { fn(); } catch (e) { serverLog('alt-text: icon: ' + e); }
+    }
+
+    function iconBusy() {
+        iconSafe(function () { normalLook(); setLook(LOOK_BUSY); });
+    }
+
+    function iconDone(ok) {
+        iconSafe(function () {
+            var normal = normalLook();
+            if (ok) {
+                setLook(normal);
+                return;
+            }
+            setLook(LOOK_ERROR);
+            // Restore later in a separate process so this command can finish.
+            action('copyq: sleep(' + ERROR_LOOK_MS + '); altText.restoreIconAfterError()', '');
+        });
+    }
+
+    // Called by the delayed action: only undo the error look, not a newer
+    // busy look from a request that started meanwhile.
+    function restoreIconAfterError() {
+        iconSafe(function () {
+            if (sameLook(currentLook(), LOOK_ERROR)) setLook(normalLook());
+        });
+    }
+
     // ---------- cross-process lock ----------
     // CopyQ may run the automatic command more than once for one clipboard
     // change (seen on X11), each in its own process. A lock directory
@@ -270,6 +344,7 @@ global.altText = (function () {
     // called once.
 
     var LOCK_NAME = 'copyq-alttext.lock';
+    var RETRY_AFTER_FAILURE_MS = 30000;
 
     function lockDir() { return new Dir(new Dir().tempPath()); }
 
@@ -307,6 +382,21 @@ global.altText = (function () {
         Object.keys(extra).forEach(function (m) { setData(m, extra[m]); });
     }
 
+    // Puts the image plus alt-text formats on the clipboard, unless the
+    // clipboard no longer matches the fingerprint taken before the request.
+    function replaceClipboardIfUnchanged(formats, extra, mime, before) {
+        if (before === null || clipboardFingerprint(mime) !== before) return false;
+        var item = {};
+        formats.forEach(function (m) {
+            if (m.indexOf('application/x-copyq-') === 0) return;
+            var v = data(m);
+            if (v !== undefined) item[m] = v;
+        });
+        Object.keys(extra).forEach(function (m) { item[m] = extra[m]; });
+        copy(item);
+        return true;
+    }
+
     // Automatic command: runs for every new clipboard item that has an image.
     function onClipboard() {
         var cfg = loadConfig();
@@ -332,23 +422,39 @@ global.altText = (function () {
             return;
         }
         try {
-            if (lock.waited && before !== null &&
-                str(settings(SETTINGS_PREFIX + 'state/lastFingerprint') || '') === before) {
-                // Another run just handled this same clipboard content.
-                var prevAlt = str(settings(SETTINGS_PREFIX + 'state/lastAlt') || '');
-                if (prevAlt) applyExtra(extraFormats(img.mime, img.bytes, prevAlt, cfg));
+            // Same clipboard content as the last request (CopyQ may run this
+            // command several times for one copy): reuse that result instead
+            // of calling the endpoint again. After a failure, don't retry the
+            // same content for a while.
+            // Changing endpoint, model or prompt makes it a different request.
+            var key = before === null ? null :
+                before + '\n' + JSON.stringify([cfg.endpoint, cfg.model, cfg.prompt]);
+            var prevAlt = str(settings(SETTINGS_PREFIX + 'state/lastAlt') || '');
+            var prevTime = Number(str(settings(SETTINGS_PREFIX + 'state/lastTime') || 0));
+            if (key !== null &&
+                str(settings(SETTINGS_PREFIX + 'state/lastKey') || '') === key &&
+                (prevAlt || Date.now() - prevTime < RETRY_AFTER_FAILURE_MS)) {
+                if (!prevAlt) return;
+                var prevExtra = extraFormats(img.mime, img.bytes, prevAlt, cfg);
+                applyExtra(prevExtra);
+                // The earlier run leaves the clipboard alone if it changed
+                // meanwhile (even to an identical image); then do it here.
+                replaceClipboardIfUnchanged(formats, prevExtra, img.mime, before);
                 return;
             }
 
             var alt = null, extra = null;
+            iconBusy();
             try {
                 alt = describe(img.mime, img.bytes, cfg);
                 extra = extraFormats(img.mime, img.bytes, alt, cfg);
             } catch (e) {
                 notifyError(cfg, e);
             }
-            settings(SETTINGS_PREFIX + 'state/lastFingerprint', before === null ? '' : before);
+            iconDone(!!extra);
+            settings(SETTINGS_PREFIX + 'state/lastKey', key === null ? '' : key);
             settings(SETTINGS_PREFIX + 'state/lastAlt', alt || '');
+            settings(SETTINGS_PREFIX + 'state/lastTime', Date.now());
             if (!extra) return;
 
             // 1. The history item (saved after this command finishes).
@@ -356,16 +462,7 @@ global.altText = (function () {
 
             // 2. The live clipboard, only if the user hasn't copied something
             //    else while we were waiting for the endpoint.
-            if (before !== null && clipboardFingerprint(img.mime) === before) {
-                var item = {};
-                formats.forEach(function (m) {
-                    if (m.indexOf('application/x-copyq-') === 0) return;
-                    var v = data(m);
-                    if (v !== undefined) item[m] = v;
-                });
-                Object.keys(extra).forEach(function (m) { item[m] = extra[m]; });
-                copy(item);
-            }
+            replaceClipboardIfUnchanged(formats, extra, img.mime, before);
 
             if (cfg.notify) popup('Alt-text', alt, 4000);
         } finally {
@@ -382,28 +479,42 @@ global.altText = (function () {
         if (!rows.length) { popup('Alt-text', 'No item selected'); return; }
 
         var done = 0;
+        var failed = 0;
         var lastItem = null;
-        rows.forEach(function (row) {
-            var item = getItem(row);
-            var formats = Object.keys(item);
-            var img = pickImage(formats, function (m) { return item[m]; });
-            if (!img) return;
-            try {
-                var alt = describe(img.mime, img.bytes, cfg);
-                var extra = extraFormats(img.mime, img.bytes, alt, cfg);
-                Object.keys(extra).forEach(function (m) {
-                    item[m] = extra[m];
-                    change(row, m, extra[m]);
-                });
-                lastItem = item;
-                ++done;
-                if (cfg.notify) popup('Alt-text', alt, 4000);
-            } catch (e) {
-                notifyError(cfg, e);
-            }
-        });
+        var lock = acquireLock((cfg.timeout + 15) * 1000);
+        if (!lock) {
+            notifyError(cfg, 'Timed out waiting for another alt-text request');
+            return;
+        }
+        iconBusy();
+        try {
+            rows.forEach(function (row) {
+                var item = getItem(row);
+                var formats = Object.keys(item);
+                var img = pickImage(formats, function (m) { return item[m]; });
+                if (!img) return;
+                try {
+                    var alt = describe(img.mime, img.bytes, cfg);
+                    var extra = extraFormats(img.mime, img.bytes, alt, cfg);
+                    Object.keys(extra).forEach(function (m) {
+                        item[m] = extra[m];
+                        change(row, m, extra[m]);
+                    });
+                    lastItem = item;
+                    ++done;
+                    if (cfg.notify) popup('Alt-text', alt, 4000);
+                } catch (e) {
+                    ++failed;
+                    notifyError(cfg, e);
+                }
+            });
+        } finally {
+            iconDone(failed === 0);
+            unlock();
+        }
 
         if (!done) {
+            if (failed) return;
             popup('Alt-text', 'No image found in the selected item(s)');
             return;
         }
@@ -486,7 +597,8 @@ global.altText = (function () {
         extraFormats: extraFormats,
         onClipboard: onClipboard,
         generateForSelection: generateForSelection,
-        showSettings: showSettings
+        showSettings: showSettings,
+        restoreIconAfterError: restoreIconAfterError
     };
 })();
 

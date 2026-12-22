@@ -103,10 +103,11 @@ because CopyQ dialogs have no password field.
 - Images are sent as `image/png`, falling back to `image/jpeg`, `image/webp` or `image/gif`.
 - If the copied data already includes text (for example spreadsheet cells, which come as both text and an image), it is left alone so the text isn't replaced. Use the menu command to add alt-text to such items.
 - While the endpoint is working (usually a few seconds), the original image stays on the clipboard. The history item is saved once the alt-text arrives.
+- While a request is running, the CopyQ tray and window icon turns orange with a "…" badge. After a failure it turns red with a "!" badge for about 5 seconds. Your own icon colour and tag, if you set any, are restored afterwards.
 - If you copy something else before the alt-text arrives, your new clipboard is not overwritten. The alt-text is still added to the image's history item.
 - On an error (bad token, unreachable endpoint, timeout), the image is saved as usual without alt-text, and the error is shown in a popup and in CopyQ's log.
 - HTTP requests use CopyQ's `NetworkRequest` when it exists (newer CopyQ). Otherwise they use `curl`, which ships with Windows 10+, macOS and Linux. With curl, the token is passed on stdin, never on the command line.
-- CopyQ can run the automatic command twice for a single copy. A lock in the temp directory makes sure the endpoint is called only once.
+- CopyQ can run the automatic command more than once for a single copy. A lock in the temp directory lets only one request run at a time. The same clipboard content with the same endpoint, model and prompt reuses the last alt-text instead of sending a new request. After a failure, the same content isn't retried for 30 seconds. To force a new description, use the menu command.
 
 ## Development
 

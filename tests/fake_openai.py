@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Minimal fake OpenAI-compatible /chat/completions server for tests.
 
-Usage: fake_openai.py PORT LOGFILE [REQUIRED_TOKEN]
+Usage: [FAKE_DELAY=seconds] fake_openai.py PORT LOGFILE [REQUIRED_TOKEN]
 Each request is appended to LOGFILE as one JSON line:
   {"path", "auth", "content_type", "body"}
 """
 import json
+import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
 TOKEN = sys.argv[3] if len(sys.argv) > 3 else None
+DELAY = float(os.environ.get("FAKE_DELAY", "0"))  # seconds before answering a POST
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,6 +41,8 @@ class Handler(BaseHTTPRequestHandler):
         ]})
 
     def do_POST(self):
+        if DELAY:
+            time.sleep(DELAY)
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length).decode()
         auth = self.headers.get("Authorization")
