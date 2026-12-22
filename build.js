@@ -65,15 +65,27 @@ function formatValue(v) {
   return escapeValue(s);
 }
 
-let out = '[Commands]\n';
-commands.forEach((cmd, i) => {
-  Object.keys(cmd).sort().forEach((k) => {
-    out += `${i + 1}\\${k}=${formatValue(cmd[k])}\n`;
+function render() {
+  let out = '[Commands]\n';
+  commands.forEach((cmd, i) => {
+    Object.keys(cmd).sort().forEach((k) => {
+      out += `${i + 1}\\${k}=${formatValue(cmd[k])}\n`;
+    });
   });
-});
-out += `size=${commands.length}\n`;
+  out += `size=${commands.length}\n`;
+  return out;
+}
 
-fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-const dest = path.join(root, 'dist', 'copyq-alt-text.ini');
-fs.writeFileSync(dest, out);
-console.log('wrote ' + path.relative(process.cwd(), dest));
+// Writes the commands file and returns its path.
+function build() {
+  fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+  const dest = path.join(root, 'dist', 'copyq-alt-text.ini');
+  fs.writeFileSync(dest, render());
+  return dest;
+}
+
+module.exports = { build, commandNames: commands.map((c) => c.Name) };
+
+if (require.main === module) {
+  console.log('wrote ' + path.relative(process.cwd(), build()));
+}

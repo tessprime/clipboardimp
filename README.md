@@ -28,15 +28,34 @@ Works on Windows, macOS and Linux (tested with CopyQ 7.1 on Linux/X11).
 
 ## Install
 
-1. Build the commands file (needs Node.js; writes `dist/copyq-alt-text.ini`):
-   `node build.js`
-2. In CopyQ open **File > Commands/Global Shortcuts…** (F6), click
-   **Load Commands…**, choose `dist/copyq-alt-text.ini`, then **OK**.
-3. Restart CopyQ. This is only strictly needed if its Images plugin is
+With CopyQ running (needs Node.js):
+
+```sh
+node install.js
+```
+
+This builds `dist/copyq-alt-text.ini` and loads it into CopyQ. Running it again
+updates the commands in place and keeps any enable/disable or shortcut changes
+you made to them. Options:
+
+- `--uninstall` removes the commands. Your `[altText]` settings are kept.
+- `--copyq PATH` uses a specific copyq executable. You can also set `$COPYQ`.
+  Otherwise the script looks on `PATH`, then in the default install locations
+  on Windows (Program Files, per-user, Scoop), macOS (`/Applications/CopyQ.app`)
+  and Linux (`/usr/bin`, snap, flatpak).
+
+Then:
+
+1. Restart CopyQ once. This is only strictly needed if its Images plugin is
    disabled: the library then adds image formats to what CopyQ watches, and
    that list is read at startup.
-4. Right-click an item in CopyQ and choose **Alt-text: Settings** (or run
+2. Right-click an item in CopyQ and choose **Alt-text: Settings** (or run
    `copyq altTextSettings`) to set the endpoint, model and token.
+
+To install by hand instead, run `node build.js`, then in CopyQ open
+**File > Commands/Global Shortcuts…** (F6), click **Load Commands…**, pick
+`dist/copyq-alt-text.ini` and click **OK**. To update by hand, remove the four
+commands first.
 
 This adds four commands:
 
@@ -44,8 +63,6 @@ This adds four commands:
 - **Alt-text: generate for copied images**: an *Automatic* command that runs for every new clipboard item.
 - **Alt-text: generate for selected item**: a menu command that (re)generates alt-text for the selected history items, then copies the result.
 - **Alt-text: Settings**: the settings dialog (also `copyq altTextSettings` from a terminal).
-
-To update, remove the four commands and load the new file.
 
 ## Settings
 
@@ -79,13 +96,15 @@ because CopyQ dialogs have no password field.
 ```
 src/lib.js              all logic (becomes the Script command)
 build.js                writes dist/copyq-alt-text.ini
+install.js              builds and installs/updates/uninstalls in a running CopyQ
 tests/unit.js           unit tests with a mocked CopyQ API: node tests/unit.js
 tests/e2e.py            end-to-end test against a real CopyQ server (Linux/X11)
 tests/fake_openai.py    fake /chat/completions server used by e2e.py
 ```
 
-`tests/e2e.py` needs a **throwaway** CopyQ server, because it replaces the
-server's commands, along with `xclip`, ImageMagick and curl:
+`tests/e2e.py` installs the plugin with `install.js` and changes the alt-text
+settings, so run it against a **throwaway** CopyQ server. It also needs Node.js,
+`xclip`, ImageMagick and curl:
 
 ```sh
 Xvfb :77 &

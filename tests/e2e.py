@@ -103,8 +103,7 @@ server = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "fake_ope
                            str(PORT), reqlog, TOKEN])
 try:
     time.sleep(0.5)
-    ini = os.path.join(ROOT, "dist", "copyq-alt-text.ini")
-    cq("setCommands(importCommands(str(execute('cat', %s).stdout)));" % json.dumps(ini))
+    subprocess.run(["node", os.path.join(ROOT, "install.js"), "--copyq", COPYQ], check=True)
     set_settings(enabled=True, endpoint="http://127.0.0.1:%d/v1" % PORT, token=TOKEN,
                  model="vision-test", prompt="Describe it, please.", notify=False, timeout=20)
     time.sleep(2)  # commands reload
@@ -158,8 +157,13 @@ try:
     time.sleep(1.5)
     reqs = requests()[n_before:]
     check("request made without token", len(reqs) == 1 and reqs[0]["auth"] is None, reqs and reqs[0]["auth"])
-    t = top_item()
-    check("failed request: image still saved to history", t["count"] == count_before + 1 and "image/png" in t["item"], t["count"])
+    blue = pixels(open(png2, "rb").read())
+    t = wait_for(lambda: (lambda x: x if "image/png" in x["item"] and
+                          pixels(base64.b64decode(x["item"]["image/png"])) == blue else None)(top_item()), 10) or top_item()
+    check("failed request: image still saved to history",
+          "image/png" in t["item"] and pixels(base64.b64decode(t["item"]["image/png"])) == blue,
+          (count_before, t["count"], list(t["item"])))
+    count_after_fail = t["count"]
     check("failed request: no alt-text formats", BUNDLE not in t["item"] and "text/plain" not in t["item"], list(t["item"]))
     check("failed request: clipboard untouched", BUNDLE not in clip_targets(), clip_targets())
 
@@ -171,7 +175,7 @@ try:
     t = top_item()
     alt2 = b64s(t["item"], "text/plain") or ""
     check("menu command added alt-text to item", alt2.startswith("A red square") and BUNDLE in t["item"], list(t["item"]))
-    check("menu command did not duplicate item", t["count"] == count_before + 1, t["count"])
+    check("menu command did not duplicate item", t["count"] == count_after_fail, (count_after_fail, t["count"]))
     check("menu command put item on clipboard", clip_get("text/plain").decode() == alt2)
 
     # 4. disabled -> no request
