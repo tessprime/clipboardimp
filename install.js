@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 // Installs (or updates / uninstalls) the alt-text commands in a running CopyQ.
 //
-//   node install.js                 build, then install or update
+//   node install.js                 build, install or update, then set up the endpoint
 //   node install.js --uninstall     remove the commands
 //   node install.js --copyq PATH    use a specific copyq executable
+//
+// Endpoint setup is interactive in a terminal: it asks for the endpoint URL,
+// API key (hidden) and model, tests them and saves them. Or pass:
+//   --endpoint URL --model NAME --token KEY   (or set ALTTEXT_API_KEY)
+//   --skip-test       save without the test request
+//   --no-configure    leave the endpoint settings as they are
 //
 // The copyq executable is looked up in this order: --copyq, $COPYQ, PATH,
 // then the default install locations on Windows and macOS.
@@ -14,6 +20,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { build, commandNames } = require('./build.js');
+const { configure } = require('./configure.js');
 
 const NAME_PREFIX = 'Alt-text: ';
 
@@ -21,20 +28,37 @@ const NAME_PREFIX = 'Alt-text: ';
 const PRESERVED = ['enable', 'shortcuts', 'globalShortcuts', 'isGlobalShortcut'];
 
 function usage(code) {
-  console.log('Usage: node install.js [--uninstall] [--copyq PATH]');
+  console.log(`Usage: node install.js [--copyq PATH] [--uninstall]
+                       [--endpoint URL] [--model NAME] [--token KEY]
+                       [--skip-test] [--no-configure] [--configure]
+
+  --endpoint, --model, --token   endpoint settings (token also from $ALTTEXT_API_KEY)
+  --configure      ask for the endpoint settings even if stdin is not a terminal
+  --no-configure   don't touch the endpoint settings
+  --skip-test      save the settings without sending a test image`);
   process.exit(code);
 }
 
 function parseArgs(argv) {
-  const opts = { uninstall: false, copyq: null };
+  const opts = { uninstall: false, copyq: null, endpoint: null, model: null, token: null,
+    configure: null, skipTest: false };
+  const valued = { '--copyq': 'copyq', '--endpoint': 'endpoint', '--model': 'model', '--token': 'token' };
   for (let i = 0; i < argv.length; ++i) {
     const a = argv[i];
-    if (a === '--uninstall') opts.uninstall = true;
-    else if (a === '--copyq') { opts.copyq = argv[++i]; if (!opts.copyq) usage(2); }
-    else if (a.startsWith('--copyq=')) opts.copyq = a.slice('--copyq='.length);
+    const eq = a.indexOf('=');
+    const flag = eq > 0 ? a.slice(0, eq) : a;
+    if (valued[flag]) {
+      const v = eq > 0 ? a.slice(eq + 1) : argv[++i];
+      if (v === undefined) { console.error(flag + ' needs a value'); usage(2); }
+      opts[valued[flag]] = v;
+    } else if (a === '--uninstall') opts.uninstall = true;
+    else if (a === '--configure') opts.configure = true;
+    else if (a === '--no-configure') opts.configure = false;
+    else if (a === '--skip-test') opts.skipTest = true;
     else if (a === '-h' || a === '--help') usage(0);
     else { console.error('Unknown argument: ' + a); usage(2); }
   }
+  if (opts.token === null && process.env.ALTTEXT_API_KEY !== undefined) opts.token = process.env.ALTTEXT_API_KEY;
   return opts;
 }
 
@@ -87,7 +111,7 @@ function copyqEval(copyq, script) {
   const out = (r.stdout || '').trim();
   const err = (r.stderr || '').trim();
   if (r.status !== 0) {
-    if (/connect|server/i.test(err + out)) {
+    if (/Cannot connect to server/i.test(err + out) && !/ScriptError/.test(err + out)) {
       throw new Error('cannot reach the CopyQ server; start CopyQ and try again.\n' + (err || out));
     }
     throw new Error(`copyq eval failed (exit ${r.status}):\n${err || out}`);
@@ -129,7 +153,7 @@ print(JSON.stringify({ removed: removed, added: incoming.length, total: commands
 `;
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
 
   const copyq = findCopyq(opts.copyq);
@@ -166,10 +190,29 @@ function main() {
   console.log(res.removed
     ? `Updated ${res.added} alt-text commands (kept your enable/shortcut changes).`
     : `Installed ${res.added} alt-text commands.`);
+
+  const hasFlags = opts.endpoint !== null || opts.model !== null || opts.token !== null;
+  const interactive = opts.configure === true || (opts.configure === null && !!process.stdin.isTTY);
+  if (opts.configure === false) {
+    console.log('Endpoint settings left unchanged (--no-configure).');
+  } else if (interactive || hasFlags) {
+    try {
+      await configure((script) => copyqEval(copyq, script), {
+        endpoint: opts.endpoint, model: opts.model, token: opts.token,
+        interactive, skipTest: opts.skipTest,
+      });
+    } catch (e) {
+      console.error('Error: ' + e.message);
+      process.exit(1);
+    }
+  } else {
+    console.log('Not a terminal: endpoint settings left unchanged. Pass --endpoint/--model/--token,');
+    console.log('or use "Alt-text: Settings" in CopyQ.');
+  }
+
   if (!res.removed) {
-    console.log('Next: right-click an item in CopyQ > "Alt-text: Settings" (or run: copyq altTextSettings)');
-    console.log('If copied images are not picked up, restart CopyQ once.');
+    console.log('\nIf copied images are not picked up, restart CopyQ once.');
   }
 }
 
-main();
+main().catch((e) => { console.error('Error: ' + (e.stack || e)); process.exit(1); });

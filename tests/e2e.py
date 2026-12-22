@@ -103,7 +103,7 @@ server = subprocess.Popen([sys.executable, os.path.join(ROOT, "tests", "fake_ope
                            str(PORT), reqlog, TOKEN])
 try:
     time.sleep(0.5)
-    subprocess.run(["node", os.path.join(ROOT, "install.js"), "--copyq", COPYQ], check=True)
+    subprocess.run(["node", os.path.join(ROOT, "install.js"), "--copyq", COPYQ, "--no-configure"], check=True)
     set_settings(enabled=True, endpoint="http://127.0.0.1:%d/v1" % PORT, token=TOKEN,
                  model="vision-test", prompt="Describe it, please.", notify=False, timeout=20)
     time.sleep(2)  # commands reload

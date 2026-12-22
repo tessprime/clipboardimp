@@ -34,23 +34,40 @@ With CopyQ running (needs Node.js):
 node install.js
 ```
 
-This builds `dist/copyq-alt-text.ini` and loads it into CopyQ. Running it again
-updates the commands in place and keeps any enable/disable or shortcut changes
-you made to them. Options:
+This builds `dist/copyq-alt-text.ini`, loads it into CopyQ, then sets up the
+endpoint. It asks for:
 
+- the endpoint URL, e.g. `http://myhost:11434/v1`;
+- the API key, which is optional and hidden as you type;
+- a model, picked from the list the server reports at `/v1/models`.
+
+It then sends a small test image (a red circle) through CopyQ, using the same
+path the plugin uses, and shows the alt-text it got back. Settings are saved
+only if the test works, or if you confirm saving anyway. Press Enter at any
+question to keep the current value.
+
+Running it again updates the commands in place and keeps any enable/disable or
+shortcut changes you made to them. Options:
+
+- `--endpoint URL`, `--model NAME`, `--token KEY` set the endpoint
+  non-interactively, for scripts. The key can also come from
+  `$ALTTEXT_API_KEY`, which keeps it out of shell history.
+- `--skip-test` saves without the test request.
+- `--no-configure` leaves the endpoint settings alone.
 - `--uninstall` removes the commands. Your `[altText]` settings are kept.
 - `--copyq PATH` uses a specific copyq executable. You can also set `$COPYQ`.
   Otherwise the script looks on `PATH`, then in the default install locations
   on Windows (Program Files, per-user, Scoop), macOS (`/Applications/CopyQ.app`)
   and Linux (`/usr/bin`, snap, flatpak).
 
-Then:
+When stdin isn't a terminal and no endpoint flags are given, the endpoint
+settings are left unchanged.
 
-1. Restart CopyQ once. This is only strictly needed if its Images plugin is
-   disabled: the library then adds image formats to what CopyQ watches, and
-   that list is read at startup.
-2. Right-click an item in CopyQ and choose **Alt-text: Settings** (or run
-   `copyq altTextSettings`) to set the endpoint, model and token.
+Restart CopyQ once after the first install. This is only strictly needed if
+its Images plugin is disabled: the library then adds image formats to what
+CopyQ watches, and that list is read at startup. To change the prompt, timeout
+and the other options later, right-click an item in CopyQ and choose
+**Alt-text: Settings** (or run `copyq altTextSettings`).
 
 To install by hand instead, run `node build.js`, then in CopyQ open
 **File > Commands/Global Shortcuts…** (F6), click **Load Commands…**, pick
@@ -97,6 +114,7 @@ because CopyQ dialogs have no password field.
 src/lib.js              all logic (becomes the Script command)
 build.js                writes dist/copyq-alt-text.ini
 install.js              builds and installs/updates/uninstalls in a running CopyQ
+configure.js            endpoint setup used by install.js (prompts, model list, test)
 tests/unit.js           unit tests with a mocked CopyQ API: node tests/unit.js
 tests/e2e.py            end-to-end test against a real CopyQ server (Linux/X11)
 tests/fake_openai.py    fake /chat/completions server used by e2e.py

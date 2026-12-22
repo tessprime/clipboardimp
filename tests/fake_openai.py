@@ -26,6 +26,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        if not self.path.endswith("/models"):
+            return self._send(404, {"error": {"message": "not found: " + self.path}})
+        if TOKEN and auth != "Bearer " + TOKEN:
+            return self._send(401, {"error": {"message": "Invalid API key"}})
+        self._send(200, {"object": "list", "data": [
+            {"id": "text-only-model", "object": "model"},
+            {"id": "vision-test", "object": "model"},
+        ]})
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(length).decode()
